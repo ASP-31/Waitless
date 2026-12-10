@@ -163,6 +163,48 @@ WAITLESS_HEARTBEAT {"v":1,"uptime_ms":30000,"fw":"0.1.0-sim"}
 Remove `--dry-run` to POST to a running API. This is also how to demo the
 integration when the board is not connected (clearly label it as simulated).
 
+## Verify without the backend (Postgres not running)
+
+`src/mock-server.js` is a dependency-free stand-in for
+`POST /api/v1/hardware/events`. It performs the same validation, optional HMAC
+check and `roomId:seq:type` dedupe, and keeps everything in memory. Use it to
+exercise the real HTTP path while Postgres/Docker is unavailable.
+
+Terminal 1:
+
+```powershell
+cd hardware/bridge
+npm run mock
+```
+
+Terminal 2 (real board):
+
+```powershell
+cd hardware/bridge
+node src/index.js --room OPD-1 --port COM4
+```
+
+Press `SW2`; the mock prints lines such as:
+
+```text
+accepted OCCUPIED room=OPD-1 seq=1765340000000 ts=1765340000000 signed=no payload={"uptime_ms":196066,"source":"SW2_SIM","board_seq":1}
+```
+
+Heartbeats are accepted every 30 s. A repeated `seq`/`type` returns
+`200 {duplicate:true}` without creating a new event, mirroring the API.
+Stop the mock before starting the real API, since both use port `4000`
+(`MOCK_PORT` changes it, and `--api` points the bridge elsewhere).
+
+To include HMAC, set the same `DEVICE_HMAC_SECRET` for both processes:
+
+```powershell
+$env:DEVICE_HMAC_SECRET = "dev-device-secret-change-me"
+npm run mock
+# other terminal
+$env:DEVICE_HMAC_SECRET = "dev-device-secret-change-me"
+node src/index.js --room OPD-1 --port COM4
+```
+
 ## Automated tests
 
 ```powershell
@@ -172,7 +214,8 @@ npm test
 
 Covers line parsing, malformed input, state persistence across board resets and
 bridge restarts, payload mapping, heartbeat mapping, retry/backoff, no-retry on
-4xx, HMAC signing, and the `--stdin --dry-run` CLI path.
+4xx, HMAC signing, the `--stdin --dry-run` CLI path, and the mock ingest server
+(validation, dedupe and signatures).
 
 ## Backend quick start
 
@@ -186,6 +229,10 @@ pnpm db:migrate
 pnpm db:seed
 pnpm --filter @waitless/api dev
 ```
+
+`pnpm infra:up` needs Docker Desktop. Without it, use the mock server above.
+After `pnpm install`, run `pnpm --filter @waitless/api db:generate` once so
+`@prisma/client` exists even before the database is reachable.
 
 Then run the bridge in another terminal. Check the admin hardware view or
 `GET /api/v1/hardware/events?room=OPD-1` (staff auth) to confirm ingestion.

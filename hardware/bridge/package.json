@@ -6,6 +6,7 @@
   "description": "Serial-to-HTTP bridge for the WAITLESS FRDM-MCXN236 firmware prototype",
   "scripts": {
     "start": "node src/index.js",
+    "mock": "node src/mock-server.js",
     "test": "node --test"
   },
   "engines": {
