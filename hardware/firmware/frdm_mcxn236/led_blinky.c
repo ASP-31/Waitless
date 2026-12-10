@@ -8,6 +8,9 @@
 /* 1 ms uptime counter driven by SysTick (session-only, not Unix epoch time). */
 static volatile uint32_t g_uptime_ms = 0U;
 
+/* The bridge forwards this as a HEARTBEAT; the board has no wall clock. */
+#define HEARTBEAT_INTERVAL_MS 30000U
+
 void SysTick_Handler(void)
 {
     g_uptime_ms++;
@@ -55,6 +58,7 @@ int main(void)
     /* Stage 3 initial simulated state: VACANT (Green ON, Red OFF). */
     bool is_occupied = false;
     uint32_t seq     = 0U;
+    uint32_t last_heartbeat_ms = 0U;
     set_state_leds(is_occupied);
 
     PRINTF("WAITLESS_BOOT {\"board\":\"FRDM-MCXN236\",\"fw\":\"0.1.0-sim\",\"state\":\"VACANT\",\"seq_scope\":\"session\"}\r\n");
@@ -95,6 +99,14 @@ int main(void)
         {
             last_sample    = sample;
             debounce_count = 0U;
+        }
+
+        /* Heartbeat every 30 s. Unsigned subtraction stays correct across wrap. */
+        if ((uint32_t)(g_uptime_ms - last_heartbeat_ms) >= HEARTBEAT_INTERVAL_MS)
+        {
+            last_heartbeat_ms = g_uptime_ms;
+            PRINTF("WAITLESS_HEARTBEAT {\"v\":1,\"uptime_ms\":%u,\"fw\":\"0.1.0-sim\"}\r\n",
+                   (unsigned int)g_uptime_ms);
         }
 
         SDK_DelayAtLeastUs(10000U, SystemCoreClock);

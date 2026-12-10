@@ -1,0 +1,17 @@
+{
+  "name": "@waitless/hardware-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Serial-to-HTTP bridge for the WAITLESS FRDM-MCXN236 firmware prototype",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "serialport": "^12.0.0"
+  }
+}
