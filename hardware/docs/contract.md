@@ -29,3 +29,10 @@
 
 ## Simulator
 - `node hardware/simulator/publish.mjs --room OPD-1 --pattern in-out` (requires `mqtt` installed at repo root/api context or run with dependencies available)
+
+## Serial bridge (FRDM-MCXN236 prototype)
+- The board emits `WAITLESS_BOOT`, `WAITLESS_EVENT` and `WAITLESS_HEARTBEAT` lines on its USB VCOM port at `115200` baud.
+- `node hardware/bridge/src/index.js --room OPD-1 --port COM4` maps those lines to `POST /api/v1/hardware/events`, supplying `roomId`, `ts` and a persistent `seq`.
+- The firmware `seq` is session-only and is preserved as `payload.board_seq`; the bridge owns the backend sequence. See `hardware/bridge/README.md`.
+- The heartbeat has no `rssi` because the bare board has no radio.
+

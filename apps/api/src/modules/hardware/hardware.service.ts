@@ -132,7 +132,13 @@ export async function listHardwareRooms() {
     where: { isActive: true },
     include: {
       doctor: { include: { department: true } },
-      hardwareEvents: { orderBy: { receivedAt: "desc" }, take: 1 },
+      // Heartbeats drive `lastSeenAt`, so occupancy must come from the newest
+      // OCCUPIED/VACANT event instead of the newest event of any type.
+      hardwareEvents: {
+        where: { type: { in: ["OCCUPIED", "VACANT"] } },
+        orderBy: { receivedAt: "desc" },
+        take: 1,
+      },
     },
     orderBy: { code: "asc" },
   });
@@ -148,7 +154,8 @@ export async function listHardwareRooms() {
       isActive: room.isActive,
       lastSeenAt: room.lastSeenAt,
       online,
-      occupancy: last?.type === "OCCUPIED" ? "OCCUPIED" : last?.type === "VACANT" ? "VACANT" : "UNKNOWN",
+      occupancy:
+        last?.type === "OCCUPIED" ? "OCCUPIED" : last?.type === "VACANT" ? "VACANT" : "UNKNOWN",
       lastEvent: last
         ? {
             id: last.id,

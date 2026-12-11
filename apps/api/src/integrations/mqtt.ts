@@ -26,8 +26,21 @@ export function startMqttIntegration() {
           const roomId = parts[2];
           if (!roomId) return;
           const data = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
-          const type = topic.endsWith("/heartbeat") ? "HEARTBEAT" : (String(data.type ?? "OCCUPIED").toUpperCase() as "OCCUPIED" | "VACANT" | "HEARTBEAT");
-          await ingestHardwareEvent({ roomId, type, ts: data.ts as string | number | undefined, seq: data.seq as string | number | undefined, payload: data });
+          const type = topic.endsWith("/heartbeat")
+            ? "HEARTBEAT"
+            : (String(data.type ?? "OCCUPIED").toUpperCase() as
+                | "OCCUPIED"
+                | "VACANT"
+                | "HEARTBEAT");
+          await ingestHardwareEvent({
+            v: typeof data.v === "number" ? data.v : undefined,
+            roomId,
+            type,
+            ts: data.ts as string | number | undefined,
+            seq: data.seq as string | number | undefined,
+            sig: typeof data.sig === "string" ? data.sig : undefined,
+            payload: data,
+          });
         } catch (err) {
           logger.warn({ err, topic }, "failed to process mqtt message");
         }

@@ -75,6 +75,7 @@ infra           Docker service configuration
 - Socket.IO queue/appointment/notification updates and an in-app notification centre.
 - Appointment swaps with same-day/same-doctor rules, expiry, consent and atomic exchange.
 - MQTT + HTTP hardware ingest with room association hints and an admin hardware view.
+- FRDM-MCXN236 prototype firmware (debounced SW2 simulated occupancy + heartbeat) and a serial-to-HTTP bridge in `hardware/bridge`.
 - Admin analytics, CSV export and audit log visibility.
 - Hardware simulator: `node hardware/simulator/publish.mjs --room OPD-1 --pattern in-out`.
 
