@@ -4,6 +4,7 @@ import { validate } from "../../middleware/validate";
 import {
   appointmentCancelSchema,
   appointmentCreateSchema,
+  appointmentImportSchema,
   appointmentListQuerySchema,
   appointmentRescheduleSchema,
   walkInSchema,
@@ -15,6 +16,7 @@ import {
   createWalkIn,
   exportAppointmentsCsv,
   getAppointmentById,
+  importAppointmentsCsv,
   listAppointments,
   rescheduleAppointment,
 } from "./appointment.service";
@@ -59,6 +61,15 @@ appointmentRouter.get("/export", authorize("ADMIN", "STAFF"), async (req, res, n
       .setHeader("Content-Type", "text/csv; charset=utf-8")
       .setHeader("Content-Disposition", `attachment; filename="appointments-${query.date ?? "all"}.csv"`)
       .send(csv);
+  } catch (error) {
+    next(error);
+  }
+});
+
+appointmentRouter.post("/import", authorize("ADMIN", "STAFF"), validate(appointmentImportSchema), async (req, res, next) => {
+  try {
+    const result = await importAppointmentsCsv(req.auth!, req.body.csv);
+    res.status(200).json({ data: result });
   } catch (error) {
     next(error);
   }

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, Download, Plus, RefreshCw, Search, X } from "lucide-react";
+import { CalendarDays, Download, Plus, RefreshCw, Search, Upload, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, getAccessToken } from "@/lib/api";
@@ -99,6 +99,84 @@ function WalkInDialog({ doctors, onDone }: { doctors: Doctor[]; onDone: () => Pr
   );
 }
 
+type ImportResult = { total: number; created: number; failed: { row: number; message: string }[] };
+
+function ImportCsvDialog({ onDone }: { onDone: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
+
+  function reset() {
+    setFile(null);
+    setResult(null);
+  }
+
+  function downloadTemplate() {
+    const csv = [
+      "patientName,patientPhone,doctorName,slotStart,notes",
+      "Test Patient,9876500001,Dr. Anita Rao,2026-12-16T09:00:00+05:30,First visit",
+    ].join("\r\n") + "\r\n";
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "appointments-template.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const mut = useMutation({
+    mutationFn: async () => {
+      if (!file) throw new Error("Choose a CSV file first");
+      const csv = await file.text();
+      return (await api.post<{ data: ImportResult }>("/appointments/import", { csv })).data;
+    },
+    onSuccess: async (data) => {
+      await onDone();
+      setResult(data);
+      if (data.created > 0) toast.success(`Imported ${data.created} appointment${data.created === 1 ? "" : "s"}`);
+      if (data.failed.length > 0) toast.error(`${data.failed.length} row${data.failed.length === 1 ? "" : "s"} could not be imported`);
+    },
+    onError: (err) => toast.error(err instanceof ApiError || err instanceof Error ? err.message : "Could not import appointments"),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) reset(); }}>
+      <DialogTrigger asChild><Button variant="outline"><Upload className="size-4" />Import CSV</Button></DialogTrigger>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Import appointments</DialogTitle>
+          <DialogDescription>Upload a CSV file to create appointments. Each valid row becomes a walk-in booking.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
+            <p className="font-medium text-foreground">Required columns</p>
+            <p>patientName, patientPhone, slotStart, and doctorId or doctorName. Optional: notes.</p>
+            <p className="mt-1">Use an ISO time for slotStart, for example 2026-12-16T09:00:00+05:30.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input type="file" accept=".csv,text/csv" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); }} />
+            <Button type="button" variant="ghost" size="sm" onClick={downloadTemplate}><Download className="size-4" />Download template</Button>
+          </div>
+          {result && (
+            <div className="space-y-1 text-sm">
+              <p>Imported {result.created} of {result.total} rows.</p>
+              {result.failed.length > 0 && (
+                <ul className="max-h-40 space-y-1 overflow-y-auto text-xs text-destructive">
+                  {result.failed.map((f) => <li key={f.row}>Row {f.row}: {f.message}</li>)}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button disabled={mut.isPending || !file} onClick={() => mut.mutate()}>{mut.isPending ? "Importing…" : "Import"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function AdminAppointmentsPage() {
   const qc = useQueryClient();
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
@@ -160,6 +238,7 @@ export function AdminAppointmentsPage() {
         actions={
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => void exportCsv()}><Download className="size-4" />Export CSV</Button>
+            <ImportCsvDialog onDone={refresh} />
             <Button variant="outline" onClick={() => void refresh()}><RefreshCw className="size-4" />Refresh</Button>
             {doctors.length > 0 && <WalkInDialog doctors={doctors} onDone={refresh} />}
           </div>

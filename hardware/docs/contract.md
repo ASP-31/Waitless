@@ -31,8 +31,59 @@
 - `node hardware/simulator/publish.mjs --room OPD-1 --pattern in-out` (requires `mqtt` installed at repo root/api context or run with dependencies available)
 
 ## Serial bridge (FRDM-MCXN236 prototype)
-- The board emits `WAITLESS_BOOT`, `WAITLESS_EVENT` and `WAITLESS_HEARTBEAT` lines on its USB VCOM port at `115200` baud.
-- `node hardware/bridge/src/index.js --room OPD-1 --port COM4` maps those lines to `POST /api/v1/hardware/events`, supplying `roomId`, `ts` and a persistent `seq`.
-- The firmware `seq` is session-only and is preserved as `payload.board_seq`; the bridge owns the backend sequence. See `hardware/bridge/README.md`.
+- The board emits `WAITLESS_BOOT`, `WAITLESS_EVENT`, `WAITLESS_CMD` and
+  `WAITLESS_HEARTBEAT` lines on its USB VCOM port at `115200` baud.
+- `node hardware/bridge/src/index.js --room OPD-1 --port COM4` maps occupancy
+  lines to `POST /api/v1/hardware/events`, supplying `roomId`, `ts` and a
+  persistent `seq`.
+- The firmware `seq` is session-only and is preserved as `payload.board_seq`;
+  the bridge owns the backend sequence. See `hardware/bridge/README.md`.
 - The heartbeat has no `rssi` because the bare board has no radio.
+
+## Board commands (SW2 → queue actions)
+
+The board has one button (`SW2`) and no display. Gestures emit a command line
+instead of an occupancy event:
+
+```text
+WAITLESS_CMD {"v":1,"cmd":"CALL_NEXT","seq":1,"uptime_ms":5200}
+```
+
+| Gesture | `cmd` | Queue API call made by the bridge |
+| --- | --- | --- |
+| 2 clicks | `CALL_NEXT` | `PATCH /api/v1/queue/entries/:id/call` (next waiting entry) |
+| 3 clicks | `START` | `PATCH /api/v1/queue/entries/:id/start` (the `CALLED` entry) |
+| 4 clicks | `COMPLETE` | `PATCH /api/v1/queue/entries/:id/complete` (the `IN_CONSULTATION` entry) |
+| Hold ≥ 1.5 s | `SKIP` | `PATCH /api/v1/queue/entries/:id/skip` (the `CALLED` or `DELAYED` entry) |
+| 1 click | — | Existing occupancy toggle: `WAITLESS_EVENT` `OCCUPIED`/`VACANT` |
+| 5+ clicks | — | Ignored |
+
+- Commands are not sent to the hardware event endpoint. The bridge needs staff
+  credentials (`--email`/`--password` or `BRIDGE_STAFF_EMAIL` /
+  `BRIDGE_STAFF_PASSWORD`) and uses the normal staff API, so the state machine,
+  audit log, notifications and socket updates stay unchanged.
+- A command with no valid target is logged and the queue is unchanged.
+- `seq` is a session-only command counter (separate from the occupancy event
+  counter).
+
+## Board state (software → LEDs)
+
+After boot, after every board command and on the poll interval (default 3 s),
+the bridge writes a state line to the board:
+
+```text
+WAITLESS_STATE {"v":1,"room":"OPD-1","online":true,"occupancy":"VACANT","status":"IDLE","token":3}
+```
+
+- `status`: `IN_CONSULTATION` if any entry is in consultation, else `CALLED` if
+  someone is called, else `IDLE`.
+- `token`: the active or next token (0 when none). It is for logs/captures; the
+  LED only uses `online`, `status` and `occupancy`.
+- `online:false` is sent when the bridge cannot reach the API.
+- LED meaning: green = idle/vacant, blue = called, red = in consultation (or
+  occupancy `OCCUPIED`), blue blink = offline.
+- The board receives this line over the LPUART4 RX interrupt. The main loop
+  drops any partial line after a receive overrun or an overlong line.
+- This state path only drives the LED; the authoritative queue state remains in
+  the API and admin UI.
 

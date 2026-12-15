@@ -185,3 +185,96 @@ test("keeps sequence numbers monotonic across bridge restarts", async () => {
   assert.equal(calls[0].seq, 1000);
   assert.equal(calls[1].seq, 1001);
 });
+
+const command = (name, seq = 1) =>
+  `WAITLESS_CMD {"v":1,"cmd":"${name}","seq":${seq},"uptime_ms":1234}`;
+
+function stateRecorder(state = { room: "OPD-1", online: true, status: "CALLED", token: 2 }) {
+  const lines = [];
+  const executeCalls = [];
+  let nextState = state;
+  return {
+    lines,
+    executeCalls,
+    setState(value) {
+      nextState = value;
+    },
+    writeLine(line) {
+      lines.push(line);
+    },
+    actions: {
+      async execute(name) {
+        executeCalls.push(name);
+        return this.result ?? { ok: true, action: name, message: "ok", token: 2 };
+      },
+      async fetchState() {
+        if (nextState instanceof Error) throw nextState;
+        return nextState;
+      },
+    },
+  };
+}
+
+test("runs a board command and pushes the resulting state to the board", async () => {
+  const { calls, post } = recorder();
+  const state = stateRecorder();
+  const bridge = makeBridge({ post, actions: state.actions, writeLine: state.writeLine });
+
+  const result = await bridge.handleLine(command("CALL_NEXT"));
+
+  assert.equal(result.status, "action");
+  assert.equal(result.cmd, "CALL_NEXT");
+  assert.deepEqual(state.executeCalls, ["CALL_NEXT"]);
+  assert.equal(calls.length, 0, "commands are not posted as occupancy events");
+  assert.equal(state.lines.length, 1);
+  const payload = JSON.parse(state.lines[0].slice("WAITLESS_STATE ".length));
+  assert.equal(payload.room, "OPD-1");
+  assert.equal(payload.status, "CALLED");
+  assert.equal(payload.token, 2);
+});
+
+test("reports a failed board command but still refreshes the board state", async () => {
+  const state = stateRecorder({ room: "OPD-1", online: true, status: "IDLE", token: 1 });
+  state.actions.result = { ok: false, action: "START", message: "No called patient" };
+  const bridge = makeBridge({ actions: state.actions, writeLine: state.writeLine });
+
+  const result = await bridge.handleLine(command("START"));
+
+  assert.equal(result.status, "action-failed");
+  assert.equal(result.result.message, "No called patient");
+  assert.equal(state.lines.length, 1);
+});
+
+test("sends an offline state line when the API is unreachable", async () => {
+  const state = stateRecorder(new Error("fetch failed"));
+  const bridge = makeBridge({ actions: state.actions, writeLine: state.writeLine });
+
+  const result = await bridge.pushState();
+
+  assert.equal(result.status, "offline");
+  const payload = JSON.parse(state.lines[0].slice("WAITLESS_STATE ".length));
+  assert.equal(payload.online, false);
+  assert.equal(payload.room, "OPD-1");
+});
+
+test("ignores board commands when no staff credentials are configured", async () => {
+  const { calls, post } = recorder();
+  const bridge = makeBridge({ post });
+
+  const result = await bridge.handleLine(command("CALL_NEXT"));
+
+  assert.equal(result.status, "ignored");
+  assert.equal(result.kind, "cmd");
+  assert.equal(result.reason, "no actions configured");
+  assert.equal(calls.length, 0);
+});
+
+test("pushes state after the board boot banner", async () => {
+  const state = stateRecorder();
+  const bridge = makeBridge({ actions: state.actions, writeLine: state.writeLine });
+
+  const result = await bridge.handleLine(BOOT);
+
+  assert.equal(result.status, "boot");
+  assert.equal(state.lines.length, 1);
+});

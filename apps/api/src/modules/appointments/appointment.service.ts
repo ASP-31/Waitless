@@ -449,6 +449,46 @@ export async function checkInAppointment(auth: AuthCtx, id: string) {
   return updated;
 }
 
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell);
+      cell = "";
+      rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   const text = String(value);
@@ -514,4 +554,73 @@ export async function exportAppointmentsCsv(
     );
   }
   return `${lines.join("\r\n")}\r\n`;
+}
+
+export type ImportRowFailure = { row: number; message: string };
+
+export async function importAppointmentsCsv(auth: AuthCtx, csv: string) {
+  if (auth.role !== "ADMIN" && auth.role !== "STAFF") {
+    throw AppError.forbidden("Only staff can import appointments");
+  }
+  const table = parseCsv(csv.replace(/^\uFEFF/, ""));
+  if (table.length === 0) throw AppError.badRequest("The CSV file is empty");
+  const header = (table[0] ?? []).map((h) => h.trim().toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const col = (name: string) => header.indexOf(name);
+  const idx = {
+    name: col("patientname"),
+    phone: col("patientphone"),
+    doctorId: col("doctorid"),
+    doctorName: col("doctorname"),
+    slotStart: col("slotstart"),
+    notes: col("notes"),
+  };
+  if (idx.name < 0 || idx.phone < 0 || idx.slotStart < 0 || (idx.doctorId < 0 && idx.doctorName < 0)) {
+    throw AppError.badRequest(
+      "CSV header must include patientName, patientPhone, slotStart and doctorId (or doctorName)",
+    );
+  }
+  const dataRows = table.slice(1);
+  if (dataRows.length === 0) throw AppError.badRequest("The CSV file has no data rows");
+  if (dataRows.length > 500) throw AppError.badRequest("Import at most 500 rows at a time");
+
+  const doctors = await prisma.doctor.findMany({ select: { id: true, fullName: true } });
+  const failed: ImportRowFailure[] = [];
+  let created = 0;
+  let total = 0;
+
+  for (let i = 0; i < dataRows.length; i++) {
+    const cells = dataRows[i] ?? [];
+    if (cells.every((c) => c.trim() === "")) continue;
+    total++;
+    const rowNumber = i + 2;
+    const value = (index: number) => (index >= 0 ? (cells[index] ?? "").trim() : "");
+    try {
+      const patientName = value(idx.name);
+      const patientPhone = value(idx.phone);
+      const slotStart = value(idx.slotStart);
+      if (!patientName || !patientPhone || !slotStart) {
+        throw AppError.badRequest("Missing patientName, patientPhone or slotStart");
+      }
+      let doctorId = value(idx.doctorId);
+      if (!doctorId) {
+        const doctorName = value(idx.doctorName);
+        const matches = doctors.filter((d) => d.fullName.trim().toLowerCase() === doctorName.toLowerCase());
+        if (matches.length === 0) throw AppError.badRequest(`Doctor not found: ${doctorName}`);
+        if (matches.length > 1) {
+          throw AppError.badRequest(`Doctor name "${doctorName}" matches more than one doctor. Use doctorId.`);
+        }
+        doctorId = matches[0]!.id;
+      }
+      await createWalkIn(auth, {
+        doctorId,
+        slotStart,
+        patient: { fullName: patientName, phone: patientPhone },
+        notes: value(idx.notes) || null,
+      });
+      created++;
+    } catch (err) {
+      failed.push({ row: rowNumber, message: err instanceof Error ? err.message : "Could not import row" });
+    }
+  }
+  return { total, created, failed };
 }
