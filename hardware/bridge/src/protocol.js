@@ -10,6 +10,9 @@
 const BOOT_PREFIX = "WAITLESS_BOOT ";
 const EVENT_PREFIX = "WAITLESS_EVENT ";
 const HEARTBEAT_PREFIX = "WAITLESS_HEARTBEAT ";
+const CMD_PREFIX = "WAITLESS_CMD ";
+const STATE_PREFIX = "WAITLESS_STATE ";
+const BOARD_COMMANDS = new Set(["CALL_NEXT", "START", "COMPLETE", "SKIP"]);
 
 function parseJson(text) {
   try {
@@ -34,6 +37,7 @@ function invalid(line, reason) {
  * | { kind: "boot", boot: { board: string|null, fw: string|null, state: string|null } }
  * | { kind: "heartbeat", heartbeat: { uptimeMs: number|null, fw: string|null } }
  * | { kind: "event", event: { type: "OCCUPIED"|"VACANT", seq: number, uptimeMs: number|null, source: string|null } }
+ * | { kind: "cmd", cmd: { name: "CALL_NEXT"|"START"|"COMPLETE"|"SKIP", seq: number, uptimeMs: number|null } }
  */
 export function parseSerialLine(line) {
   // The LPUART emits NUL padding around a reset, so strip NULs before matching.
@@ -59,6 +63,26 @@ export function parseSerialLine(line) {
         seq: data.seq,
         uptimeMs: Number.isFinite(data.uptime_ms) ? data.uptime_ms : null,
         source: typeof data.source === "string" ? data.source : null,
+      },
+    };
+  }
+
+  if (text.startsWith(CMD_PREFIX)) {
+    const data = parseJson(text.slice(CMD_PREFIX.length));
+    if (!data) return invalid(text, "command payload is not a JSON object");
+    if (data.v !== 1) return invalid(text, "unsupported command version");
+    if (typeof data.cmd !== "string" || !BOARD_COMMANDS.has(data.cmd)) {
+      return invalid(text, `unexpected command: ${String(data.cmd)}`);
+    }
+    if (!Number.isInteger(data.seq) || data.seq < 1) {
+      return invalid(text, "command seq must be a positive integer");
+    }
+    return {
+      kind: "cmd",
+      cmd: {
+        name: data.cmd,
+        seq: data.seq,
+        uptimeMs: Number.isFinite(data.uptime_ms) ? data.uptime_ms : null,
       },
     };
   }
@@ -91,4 +115,22 @@ export function parseSerialLine(line) {
 
   // Debug output or a partially written line: ignore rather than fail the run.
   return { kind: "unknown", line: text };
+}
+
+/**
+ * Serial line the bridge sends to the board to drive the LEDs.
+ *
+ * status: IDLE | CALLED | IN_CONSULTATION. online=false tells the board that
+ * the bridge cannot reach the API, so it shows the offline blink.
+ */
+export function formatStateLine(state = {}) {
+  const payload = {
+    v: 1,
+    room: typeof state.room === "string" ? state.room : "",
+    online: Boolean(state.online),
+    occupancy: typeof state.occupancy === "string" ? state.occupancy : "UNKNOWN",
+    status: typeof state.status === "string" ? state.status : "IDLE",
+    token: Number.isFinite(state.token) ? state.token : 0,
+  };
+  return `${STATE_PREFIX}${JSON.stringify(payload)}`;
 }

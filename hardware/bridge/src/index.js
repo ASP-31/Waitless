@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { createActionClient } from "./actions.js";
 import { createBridge } from "./bridge.js";
 
 const DEFAULT_API_URL = "http://localhost:4000/api/v1/hardware/events";
 const DEFAULT_BAUD = 115200;
+const DEFAULT_POLL_MS = 3000;
 const RECONNECT_DELAY_MS = 2000;
 
 const USAGE = `WAITLESS serial-to-HTTP bridge
 
-Reads WAITLESS_EVENT / WAITLESS_HEARTBEAT lines from the FRDM-MCXN236 VCOM
-port and forwards them to POST /api/v1/hardware/events.
+Reads WAITLESS_EVENT / WAITLESS_HEARTBEAT / WAITLESS_CMD lines from the
+FRDM-MCXN236 VCOM port, forwards occupancy to POST /api/v1/hardware/events,
+runs board queue commands through the staff API, and writes WAITLESS_STATE
+lines back to the board to drive its LEDs.
 
 Usage:
   node src/index.js --room OPD-1 --port COM4 [options]
@@ -22,6 +26,11 @@ Options:
   --port <path>       Serial port, e.g. COM4
   --baud <rate>       Serial baud rate (default ${DEFAULT_BAUD})
   --api <url>         Event endpoint (default ${DEFAULT_API_URL})
+  --api-base <url>    API base for staff login/queue actions
+                      (default: event URL without /hardware/events)
+  --email <id>        Staff email/phone for board queue actions
+  --password <pw>     Staff password for board queue actions
+  --poll-ms <ms>      Queue state poll interval (default ${DEFAULT_POLL_MS}, 0 disables)
   --state <file>      Sequence state file (default hardware/bridge/.state/<room>.json)
   --hmac-secret <s>   Sign payloads with DEVICE_HMAC_SECRET (or set the env var)
   --stdin             Read protocol lines from stdin instead of a serial port
@@ -30,7 +39,12 @@ Options:
   --help              Show this help
 
 Environment defaults: BRIDGE_ROOM_ID, BRIDGE_PORT, BRIDGE_BAUD, BRIDGE_API_URL,
+BRIDGE_API_BASE, BRIDGE_STAFF_EMAIL, BRIDGE_STAFF_PASSWORD, BRIDGE_POLL_MS,
 BRIDGE_STATE_FILE, DEVICE_HMAC_SECRET.
+
+Board commands need staff credentials (--email/--password). Without them the
+bridge still forwards occupancy events and heartbeats, and logs board commands
+as ignored.
 `;
 
 const logger = {
@@ -47,7 +61,18 @@ const logger = {
 
 function parseArgs(argv) {
   const options = {};
-  const valueFlags = new Set(["room", "port", "baud", "api", "state", "hmac-secret"]);
+  const valueFlags = new Set([
+    "room",
+    "port",
+    "baud",
+    "api",
+    "api-base",
+    "email",
+    "password",
+    "poll-ms",
+    "state",
+    "hmac-secret",
+  ]);
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -79,6 +104,11 @@ function defaultStateFile(roomId) {
   return fileURLToPath(new URL(`../.state/${safeRoom}.json`, import.meta.url));
 }
 
+function deriveApiBase(apiUrl) {
+  const suffix = "/hardware/events";
+  return apiUrl.endsWith(suffix) ? apiUrl.slice(0, -suffix.length) : "http://localhost:4000/api/v1";
+}
+
 async function postJson(payload, { apiUrl }) {
   const response = await fetch(apiUrl, {
     method: "POST",
@@ -108,7 +138,7 @@ async function listPorts() {
  * Reopen the port after a disconnect so unplugging/replugging the board does
  * not require restarting the bridge.
  */
-async function runSerial({ portPath, baudRate, onLine, shouldStop }) {
+async function runSerial({ portPath, baudRate, onLine, shouldStop, onPort }) {
   const { SerialPort } = await import("serialport");
   let port = null;
   let handleStop = null;
@@ -120,6 +150,7 @@ async function runSerial({ portPath, baudRate, onLine, shouldStop }) {
         port.open((error) => (error ? reject(error) : resolve()));
       });
       logger.info(`reading ${portPath} at ${baudRate} baud`);
+      onPort?.(port);
 
       // Ctrl+C must close the port, otherwise the read loop waits forever.
       handleStop = () => {
@@ -165,6 +196,7 @@ async function runSerial({ portPath, baudRate, onLine, shouldStop }) {
       }
       logger.warn(`cannot open ${portPath}: ${error.message}`);
     } finally {
+      onPort?.(null);
       if (handleStop) {
         process.removeListener("SIGINT", handleStop);
         process.removeListener("SIGTERM", handleStop);
@@ -232,7 +264,27 @@ async function main() {
 
   const stateFile = options.state ?? process.env.BRIDGE_STATE_FILE ?? defaultStateFile(roomId);
   const apiUrl = options.api ?? process.env.BRIDGE_API_URL ?? DEFAULT_API_URL;
+  const apiBase = options["api-base"] ?? process.env.BRIDGE_API_BASE ?? deriveApiBase(apiUrl);
   const hmacSecret = options["hmac-secret"] ?? process.env.DEVICE_HMAC_SECRET ?? null;
+  const email = options.email ?? process.env.BRIDGE_STAFF_EMAIL ?? "";
+  const password = options.password ?? process.env.BRIDGE_STAFF_PASSWORD ?? "";
+  const pollMsRaw = options["poll-ms"] ?? process.env.BRIDGE_POLL_MS ?? String(DEFAULT_POLL_MS);
+  const pollMs = Number(pollMsRaw);
+  if (!Number.isFinite(pollMs) || pollMs < 0) {
+    console.error(`invalid poll interval: ${pollMsRaw}`);
+    process.exitCode = 2;
+    return;
+  }
+
+  const actionsEnabled = !dryRun && Boolean(email) && Boolean(password);
+  const actions = actionsEnabled
+    ? createActionClient({ apiBase, roomId, identifier: email, password, logger })
+    : null;
+  if (!dryRun && !actionsEnabled) {
+    logger.warn(
+      "no staff credentials (--email/--password); board commands will be ignored, only occupancy events are sent",
+    );
+  }
 
   const post = dryRun
     ? async (payload) => {
@@ -241,19 +293,31 @@ async function main() {
       }
     : postJson;
 
+  let currentPort = null;
+  const writeLine = (line) => {
+    if (currentPort?.isOpen) {
+      currentPort.write(`${line}\r\n`);
+      logger.debug(`sent to board: ${line}`);
+    } else if (useStdin) {
+      console.log(line);
+    }
+  };
+
   const bridge = createBridge({
     roomId,
     apiUrl,
     stateFile,
     hmacSecret,
     post,
+    actions,
+    writeLine,
     logger,
   });
 
   logger.info(
     `room=${roomId} api=${dryRun ? "dry-run (no POST)" : apiUrl} state=${stateFile} signing=${
       hmacSecret ? "on" : "off"
-    }`,
+    } actions=${actionsEnabled ? `on (${apiBase})` : "off"}`,
   );
 
   // Process one line at a time so retries cannot reorder occupancy events.
@@ -269,6 +333,20 @@ async function main() {
     return queue;
   };
 
+  const enqueueStatePush = () => {
+    queue = queue.then(() => bridge.pushState());
+  };
+
+  let pollTimer = null;
+  if (actions && pollMs > 0) {
+    pollTimer = setInterval(enqueueStatePush, pollMs);
+    pollTimer.unref?.();
+  }
+  const stopPolling = () => {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+  };
+
   let stopping = false;
 
   if (useStdin) {
@@ -276,11 +354,23 @@ async function main() {
     process.once("SIGINT", () => process.stdin.destroy());
     process.once("SIGTERM", () => process.stdin.destroy());
     await runStdin(onLine);
+    stopPolling();
     await queue;
     return;
   }
 
-  await runSerial({ portPath, baudRate, onLine, shouldStop: () => stopping });
+  await runSerial({
+    portPath,
+    baudRate,
+    onLine,
+    shouldStop: () => stopping,
+    onPort: (port) => {
+      currentPort = port;
+      // Push the current queue state as soon as the board port opens.
+      if (port) enqueueStatePush();
+    },
+  });
+  stopPolling();
   await queue;
 }
 

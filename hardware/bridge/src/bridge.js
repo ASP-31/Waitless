@@ -1,4 +1,4 @@
-import { parseSerialLine } from "./protocol.js";
+import { formatStateLine, parseSerialLine } from "./protocol.js";
 import { SequenceStore } from "./sequence-store.js";
 import { signPayload } from "./sign.js";
 
@@ -32,6 +32,8 @@ export function createBridge({
   stateFile = null,
   hmacSecret = null,
   post,
+  actions = null,
+  writeLine = null,
   now = Date.now,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   logger = silentLogger,
@@ -45,6 +47,26 @@ export function createBridge({
   if (sequences.warning) logger.warn(sequences.warning);
 
   let firmware = null;
+
+  /**
+   * Push the current room/queue state to the board so its LEDs match the
+   * software. Falls back to an offline state line when the API is unreachable.
+   */
+  async function pushState() {
+    if (!actions || typeof actions.fetchState !== "function" || typeof writeLine !== "function") {
+      return { status: "skipped" };
+    }
+    try {
+      const state = await actions.fetchState();
+      writeLine(formatStateLine(state));
+      return { status: "sent", state };
+    } catch (error) {
+      writeLine(formatStateLine({ room: roomId, online: false }));
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`state push failed: ${message}`);
+      return { status: "offline", error: message };
+    }
+  }
 
   async function sendWithRetry(payload) {
     let lastError = null;
@@ -110,7 +132,35 @@ export function createBridge({
       logger.info(
         `board boot: ${parsed.boot.board ?? "unknown board"} fw=${parsed.boot.fw ?? "unknown"} state=${parsed.boot.state ?? "unknown"}`,
       );
+      await pushState();
       return { status: "boot", boot: parsed.boot };
+    }
+
+    if (parsed.kind === "cmd") {
+      const command = parsed.cmd.name;
+      if (!actions || typeof actions.execute !== "function") {
+        logger.warn(`board command ${command} ignored: no staff credentials configured`);
+        return { status: "ignored", kind: "cmd", cmd: command, reason: "no actions configured" };
+      }
+
+      let result;
+      try {
+        result = await actions.execute(command);
+      } catch (error) {
+        result = {
+          ok: false,
+          action: command,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+
+      if (result?.ok) {
+        logger.info(`command ${command} ok: ${result.message ?? ""}`);
+      } else {
+        logger.warn(`command ${command} failed: ${result?.message ?? "unknown error"}`);
+      }
+      await pushState();
+      return { status: result?.ok ? "action" : "action-failed", cmd: command, result };
     }
 
     const ts = Math.floor(now());
@@ -163,5 +213,5 @@ export function createBridge({
     return result;
   }
 
-  return { handleLine, sequences };
+  return { handleLine, sequences, pushState };
 }
