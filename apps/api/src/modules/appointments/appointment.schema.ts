@@ -17,6 +17,10 @@ export const walkInSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
+export const appointmentImportSchema = z.object({
+  csv: z.string().min(1).max(500_000),
+});
+
 export const appointmentListQuerySchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   doctorId: z.string().optional(),
