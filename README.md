@@ -42,6 +42,22 @@ Seeded staff accounts:
 - Admin — `admin@waitless.local` / `Admin@12345`
 - Front desk — `frontdesk@waitless.local` / `Admin@12345`
 
+## Screenshots
+
+| Landing page | Admin dashboard |
+| --- | --- |
+| ![Landing page](docs/screenshots/01-landing.png) | ![Admin dashboard](docs/screenshots/02-admin-dashboard.png) |
+
+| Admin appointments | Import CSV dialog |
+| --- | --- |
+| ![Admin appointments](docs/screenshots/03-admin-appointments.png) | ![Import CSV dialog](docs/screenshots/04-import-csv-dialog.png) |
+
+| Queue management | Settings — hardware rooms |
+| --- | --- |
+| ![Queue management](docs/screenshots/05-admin-queue.png) | ![Settings hardware rooms](docs/screenshots/06-settings-hardware.png) |
+
+The screenshots use the seeded demo data on a local stack (API on `:4000`, web on `:5173`).
+
 ## Repository layout
 
 ```
@@ -49,7 +65,7 @@ apps/api        Express + Prisma backend
 apps/web        React frontend
 packages/shared Shared enums, zod schemas, pure domain logic
 hardware        NXP firmware notes, simulator, wiring docs
-docs            ADRs, API/RBAC/state-machine/runbook docs
+docs            ADRs, API/RBAC/state-machine/runbook docs, screenshots
 infra           Docker service configuration
 ```
 
@@ -75,9 +91,50 @@ infra           Docker service configuration
 - Socket.IO queue/appointment/notification updates and an in-app notification centre.
 - Appointment swaps with same-day/same-doctor rules, expiry, consent and atomic exchange.
 - MQTT + HTTP hardware ingest with room association hints and an admin hardware view.
-- FRDM-MCXN236 prototype firmware (debounced SW2 simulated occupancy + heartbeat) and a serial-to-HTTP bridge in `hardware/bridge`.
+- FRDM-MCXN236 prototype firmware `0.2.0-sim` (debounced SW2 occupancy toggle, queue gestures, heartbeat, state-driven RGB LED) and a serial-to-HTTP bridge in `hardware/bridge`.
 - Admin analytics, CSV export and audit log visibility.
+- Appointments CSV import with a downloadable template (see below).
 - Hardware simulator: `node hardware/simulator/publish.mjs --room OPD-1 --pattern in-out`.
+
+## Appointments CSV import
+
+Open **Admin → Appointments** and click **Import CSV**. Each valid row becomes a walk-in booking and goes through the normal slot, token and audit rules. Failed rows are listed with their row number and reason; the other rows still import. The **Download template** button in the dialog saves `appointments-template.csv` with the correct headers and one example row.
+
+CSV columns (case-insensitive header):
+
+- Required: `patientName`, `patientPhone`, `slotStart`, and `doctorId` or `doctorName`.
+- Optional: `notes`.
+- `slotStart` is an ISO time, for example `2026-12-16T09:00:00+05:30`.
+- The slot must be free and in the future. Maximum 500 rows per file.
+
+## Hardware demo (FRDM-MCXN236)
+
+Steps to run the full stack with the board:
+
+1. Start the backend from the Quick start steps (Docker, migrate, seed, `pnpm dev`).
+2. Install bridge dependencies once: `cd hardware/bridge` then `npm install`.
+3. Find the board port: `node src/index.js --list` (often `COM4`).
+4. Start the bridge from `hardware/bridge`:
+
+   ```powershell
+   node src/index.js --room OPD-1 --port COM4 --email admin@waitless.local --password Admin@12345
+   ```
+
+5. Open the admin page (Settings → Rooms & live occupancy) and watch the board actions.
+
+SW2 gestures on the board:
+
+| Gesture | Action |
+| --- | --- |
+| 1 click | Toggle simulated room occupancy (`OCCUPIED` / `VACANT`) |
+| 2 clicks | Call the next waiting patient (`CALL_NEXT`) |
+| 3 clicks | Start the consultation (`START`) |
+| 4 clicks | Complete the consultation (`COMPLETE`) |
+| Hold 1.5 s or more | Skip the called or delayed patient (`SKIP`) |
+
+Board LED: green = idle, blue = a patient is called, red = consultation in progress or room occupied, blue blinking = bridge/API offline.
+
+See `hardware/firmware/README.md` for the firmware and `hardware/bridge/README.md` for the bridge, serial protocol and tests.
 
 ## Troubleshooting
 
